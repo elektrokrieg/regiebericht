@@ -124,6 +124,7 @@ textarea { resize: vertical; }
 .btn-sign:disabled { background: #aab; cursor: not-allowed; }
 .btn-pdf { background: #e8a020; color: #1a1a00; }
 .btn-email { background: #1a6e3c; color: white; }
+.btn-stoerung { background: white; color: #1a3a5c; border: 2px solid #1a3a5c; }
 .btn-reset { background: white; color: #c0392b; border: 2px solid #c0392b; font-size: 13px; padding: 10px; }
 .status-ok { background: #e8f5e9; border: 1.5px solid #a5d6a7; border-radius: 6px; padding: 10px 14px; font-size: 13px; font-weight: 700; color: #1b5e20; display: none; align-items: center; gap: 8px; }
 .status-ok.show { display: flex; }
@@ -407,6 +408,8 @@ body.locked .berichtsart-opt input, body.locked .nicht-vor-ort-box input, body.l
   <button class="btn btn-pdf" id="btnPdf" onclick="generatePDF()" style="display:none">📄 PDF erstellen &amp; speichern</button>
   <button class="btn btn-email" id="btnMail" onclick="sendEmail()" style="display:none">📧 PDF per E-Mail senden</button>
 
+  <button class="btn btn-stoerung" onclick="openStoerung()">⚠️ In Störungsliste eintragen</button>
+
   <button class="btn btn-reset" id="btnReset" onclick="resetForm()" style="display:none">🔄 Neuen Bericht erstellen</button>
 </div>
 
@@ -451,8 +454,17 @@ body.locked .berichtsart-opt input, body.locked .nicht-vor-ort-box input, body.l
 
 <script>
 // ── VERSION ──
-var APP_VERSION = '3.5.3';
+var APP_VERSION = '3.6.0';
 var CHANGELOG = [
+  {
+    version: '3.6.0',
+    date: '17.12.2026',
+    notes: [
+      'Neuer Button: In Stoerungsliste eintragen - wechselt in die neue Stoerungs-App',
+      'Kunde, Datum, Mitarbeiter, Taetigkeit und Material werden dabei uebernommen',
+      'Der Regiebericht bleibt dabei geoeffnet'
+    ]
+  },
   {
     version: '3.5.3',
     date: '17.11.2026',
@@ -1750,6 +1762,22 @@ async function generateAndEmail() {
     setTimeout(function() { alert('Die PDF wurde gespeichert als:\n"' + filename + '"\n\nBitte im E-Mail-Programm als Anhang einfügen.'); }, 1200);
   } catch(err) { alert('Fehler: ' + err.message); console.error(err); }
   btn.disabled = false; btn.innerHTML = '📧 PDF erzeugen &amp; per E-Mail senden';
+}
+
+// ── STOERUNGS-APP ──
+// Die Daten stehen hinter dem # und bleiben dadurch auf dem Geraet (werden nicht an den Server gesendet).
+var STOERUNG_URL = '../stoerungen/';
+function openStoerung() {
+  var d = collectFormData();
+  var leer = !d.objektSearch.trim() && !d.taetigkeiten.join('').trim();
+  var daten = {
+    kunde: d.objektSearch, adresse: d.adresse, plz: d.plz, ort: d.ort, datum: d.datum,
+    mitarbeiter: d.mitarbeiter.map(function(m) { return m.name; }).filter(Boolean),
+    taetigkeit: d.taetigkeiten.filter(function(t) { return t.trim(); }).join('\n'),
+    material: d.material.filter(function(m) { return m.bezeichnung.trim(); })
+      .map(function(m) { return (m.anzahl ? m.anzahl + 'x ' : '') + m.bezeichnung; }).join(', ')
+  };
+  window.open(STOERUNG_URL + (leer ? '' : '#neu=' + encodeURIComponent(JSON.stringify(daten))), '_blank');
 }
 
 // ── SPEICHERN / LADEN ──
