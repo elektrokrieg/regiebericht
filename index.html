@@ -128,6 +128,8 @@ textarea { resize: vertical; }
 .btn-reset { background: white; color: #c0392b; border: 2px solid #c0392b; font-size: 13px; padding: 10px; }
 .status-ok { background: #e8f5e9; border: 1.5px solid #a5d6a7; border-radius: 6px; padding: 10px 14px; font-size: 13px; font-weight: 700; color: #1b5e20; display: none; align-items: center; gap: 8px; }
 .status-ok.show { display: flex; }
+.stoer-status { background: #fff3dc; border: 1.5px solid #efcf93; border-radius: 6px; padding: 10px 14px; font-size: 13px; font-weight: 700; color: #5d3e00; }
+.stoer-status.ok { background: #e8f5e9; border-color: #a5d6a7; color: #1b5e20; }
 .lock-strip { background: #1a3a5c; color: white; font-size: 11px; font-weight: 700; text-align: center; padding: 5px; display: none; }
 .lock-strip.show { display: block; }
 .version-badge { text-align: center; font-size: 11px; color: var(--muted); padding: 4px 0 2px; cursor: pointer; user-select: none; -webkit-user-select: none; }
@@ -403,6 +405,7 @@ body.locked .berichtsart-opt input, body.locked .nicht-vor-ort-box input, body.l
     <button class="btn btn-load" onclick="showLoadModal()">📂 Bericht laden</button>
   </div>
   <button class="btn btn-new" onclick="newBericht()">📝 Neuen Bericht erstellen</button>
+  <div class="stoer-status" id="stoerStatus" hidden></div>
   <div class="status-ok" id="statusOk">✅ Bericht unterschrieben und gesperrt – PDF kann erstellt werden.</div>
   <button class="btn btn-sign" id="btnSign" onclick="signAndLock()">✍️ Unterschriften bestätigen &amp; Bericht sperren</button>
   <button class="btn btn-pdf" id="btnPdf" onclick="generatePDF()" style="display:none">📄 PDF erstellen &amp; speichern</button>
@@ -454,8 +457,17 @@ body.locked .berichtsart-opt input, body.locked .nicht-vor-ort-box input, body.l
 
 <script>
 // ── VERSION ──
-var APP_VERSION = '3.6.0';
+var APP_VERSION = '3.7.0';
 var CHANGELOG = [
+  {
+    version: '3.7.0',
+    date: '18.12.2026',
+    notes: [
+      'Ist Stoerung angekreuzt, wird beim Sperren automatisch ein Eintrag in der Stoerungsliste angelegt',
+      'Uebernommen werden Datum, Mitarbeiter, Kunde und Taetigkeit, Haken bei vor Ort',
+      'Ohne Internet wird der Eintrag nachgeholt, sobald wieder Verbindung besteht'
+    ]
+  },
   {
     version: '3.6.0',
     date: '17.12.2026',
@@ -1346,6 +1358,7 @@ function signAndLock() {
   document.getElementById('btnMail').style.display = 'flex';
   document.getElementById('btnReset').style.display = 'flex';
   document.getElementById('btnPdf').scrollIntoView({behavior:'smooth',block:'center'});
+  stoerungAutomatisch();
 }
 function resetForm() {
   if (!confirm('Neuen Bericht erstellen? Alle Eingaben gehen verloren.')) return;
@@ -1769,6 +1782,8 @@ async function generateAndEmail() {
 var STOERUNG_URL = '../stoerungen/';
 function openStoerung() {
   var d = collectFormData();
+  // Beim Sperren schon automatisch eingetragen: nur die Liste oeffnen, sonst gaebe es den Eintrag doppelt
+  if (d.baStorung && document.body.classList.contains('locked')) { window.open(STOERUNG_URL, '_blank'); return; }
   var leer = !d.objektSearch.trim() && !d.taetigkeiten.join('').trim();
   var daten = {
     kunde: d.objektSearch, adresse: d.adresse, plz: d.plz, ort: d.ort, datum: d.datum,
@@ -1779,6 +1794,90 @@ function openStoerung() {
   };
   window.open(STOERUNG_URL + (leer ? '' : '#neu=' + encodeURIComponent(JSON.stringify(daten))), '_blank');
 }
+
+// ── STOERUNG BEIM SPERREN AUTOMATISCH EINTRAGEN ──
+// Alle Apps liegen unter elektrokrieg.github.io und teilen sich den Speicher im Browser.
+// Der Eintrag wird zuerst in stoer_eingang_v1 vorgemerkt (die Stoerungs-App holt ihn von dort ab)
+// und dann direkt ins Daten-Repo geschrieben. Gleiche id oder gleicher Kunde am gleichen Tag = kein zweiter Eintrag.
+var STOER_EINGANG = 'stoer_eingang_v1';
+function stLs(k, d) { try { var v = JSON.parse(localStorage.getItem(k)); return v === null ? d : v; } catch (e) { return d; } }
+function stNorm(s) { return String(s || '').toLowerCase().replace(/\u00e4/g, 'ae').replace(/\u00f6/g, 'oe').replace(/\u00fc/g, 'ue').replace(/\u00df/g, 'ss').replace(/stra(ss|\u00df)e|str\./g, 'str').replace(/[^a-z0-9]+/g, ' ').trim(); }
+function stHash(t) { var h = 5381; for (var i = 0; i < t.length; i++) h = ((h << 5) + h + t.charCodeAt(i)) | 0; return (h >>> 0).toString(36); }
+function stName(n) { // "Christian Berthold" -> "C. Berthold" (wie in der Mitarbeiterliste der Stoerungs-App)
+  n = String(n || '').trim().replace(/\s+/g, ' '); var t = n.split(' ');
+  var team = stLs('stoer_team_v1', []), nn = stNorm(n).split(' ');
+  var hit = team.filter(function(x) { var u = stNorm(x).split(' '); return nn.length > 1 && u.length > 1 && u[u.length - 1] === nn[nn.length - 1] && u[0][0] === nn[0][0]; })[0];
+  if (hit) return hit;
+  return t.length > 1 && !/\.$/.test(t[0]) ? t[0].charAt(0).toUpperCase() + '. ' + t.slice(1).join(' ') : n;
+}
+function stKundeText(k) { return [k.objekt, k.zusatz].filter(Boolean).join(' ') + (k.ort ? ', ' + k.ort : ''); }
+function stEintrag() {
+  var d = collectFormData();
+  if (!d.baStorung || !/^\d{4}-\d\d-\d\d$/.test(d.datum) || !d.objektSearch.trim()) return null;
+  var kunde = d.objektSearch.trim(), kundeId = '';
+  var kunden = stLs('stoer_kunden_v1', null) || stLs('wart_kunden_v1', []);
+  if (Array.isArray(kunden)) {
+    var na = stNorm(d.adresse), nn = stNorm(kunde), no = stNorm(d.ort);
+    var t = kunden.filter(function(k) { return na && stNorm(k.strasse) === na && stNorm(k.plz) === stNorm(d.plz); });
+    if (t.length !== 1) t = (t.length ? t : kunden).filter(function(k) { var b = stNorm([k.objekt, k.zusatz].filter(Boolean).join(' ')); return (b === nn || stNorm(stKundeText(k)) === nn || stNorm(k.objekt + ' ' + k.ort) === nn) && (!no || stNorm(k.ort) === no || stNorm(k.adrOrt) === no); });
+    if (t.length === 1) { kunde = stKundeText(t[0]); kundeId = t[0].id || ''; }
+    else if (no && nn.indexOf(no) < 0) kunde += ', ' + d.ort.trim();
+  }
+  var mit = [];
+  d.mitarbeiter.forEach(function(m) { var x = stName(m.name); if (x && mit.indexOf(x) < 0) mit.push(x); });
+  var text = d.taetigkeiten.map(function(x) { return x.trim(); }).filter(Boolean).join('\n') || 'Stoerung laut Regiebericht';
+  var jetzt = new Date().toISOString();
+  return {id: 'rb' + stHash(d.datum + '|' + stNorm(kunde) + '|' + text), datum: d.datum, zeit: '', mitarbeiter: mit, kunde: kunde, kundeId: kundeId,
+    person: '', beschreibung: text, telefonisch: false, vorOrt: true, betriebsbuch: false, folgetermin: false,
+    bDatum: d.datum, bZeit: '', bemerkung: '', ersatzteile: '', quelle: 'regiebericht', erstellt: jetzt, geaendert: jetzt};
+}
+function stDoppelt(liste, e) {
+  return liste.some(function(x) { return !x.geloescht && (x.id === e.id || (x.datum === e.datum && (e.kundeId && x.kundeId ? x.kundeId === e.kundeId : stNorm(x.kunde) === stNorm(e.kunde)))); });
+}
+function stZeige(t, ok) { var el = document.getElementById('stoerStatus'); el.textContent = t; el.className = 'stoer-status' + (ok ? ' ok' : ''); el.hidden = false; }
+function stB64(t) { var a = new TextEncoder().encode(t), s = ''; for (var i = 0; i < a.length; i++) s += String.fromCharCode(a[i]); return btoa(s); }
+function stText(b) { var s = atob(b.replace(/\s/g, '')), a = new Uint8Array(s.length); for (var i = 0; i < s.length; i++) a[i] = s.charCodeAt(i); return new TextDecoder().decode(a); }
+async function stHochladen(e) { // 'ok', 'doppelt' oder Fehler
+  var c = stLs('stoer_gh_config_v1', null) || stLs('wart_gh_config_v1', null);
+  if (!c || !c.token || !c.owner || !c.repo) throw new Error('kein Zugang');
+  var url = 'https://api.github.com/repos/' + c.owner + '/' + c.repo + '/contents/stoerungen/' + e.datum.slice(0, 4) + '.json';
+  var h = {'Authorization': 'Bearer ' + c.token, 'X-GitHub-Api-Version': '2022-11-28', 'Accept': 'application/vnd.github+json'};
+  for (var v = 0; v < 6; v++) {
+    var r = await fetch(url + '?ref=' + encodeURIComponent(c.branch || 'main') + '&t=' + Date.now(), {headers: h, cache: 'no-store'});
+    var sha = null, daten = {version: 1, jahr: Number(e.datum.slice(0, 4)), eintraege: []};
+    if (r.ok) { var j = await r.json(); sha = j.sha; daten = JSON.parse(stText(j.content)); }
+    else if (r.status !== 404) throw new Error('HTTP ' + r.status);
+    if (stDoppelt(daten.eintraege, e)) return 'doppelt';
+    daten.eintraege.push(e);
+    var body = {message: 'Stoerung aus Regiebericht', content: stB64(JSON.stringify(daten, null, 1)), branch: c.branch || 'main'};
+    if (sha) body.sha = sha;
+    var p = await fetch(url, {method: 'PUT', headers: h, body: JSON.stringify(body)});
+    if (p.ok) return 'ok';
+    if (p.status !== 409 && p.status !== 422) throw new Error('HTTP ' + p.status);
+    await new Promise(function(res) { setTimeout(res, 500 * (v + 1)); });
+  }
+  throw new Error('Konflikt');
+}
+async function stEingangSenden() { // vorgemerkte Eintraege uebertragen; gibt das Ergebnis des letzten zurueck
+  var erg = null, ein = stLs(STOER_EINGANG, {});
+  for (var id in ein) {
+    try { erg = await stHochladen(ein[id]); } catch (err) { console.warn(err); return 'offen'; }
+    var jetzt = stLs(STOER_EINGANG, {}); delete jetzt[id]; localStorage.setItem(STOER_EINGANG, JSON.stringify(jetzt));
+  }
+  return erg;
+}
+async function stoerungAutomatisch() {
+  var e = stEintrag(); if (!e) return;
+  var ein = stLs(STOER_EINGANG, {}); ein[e.id] = e;
+  try { localStorage.setItem(STOER_EINGANG, JSON.stringify(ein)); } catch (err) {}
+  stZeige('\u26a0\ufe0f St\u00f6rung wird in die St\u00f6rungsliste eingetragen \u2026');
+  var erg = await stEingangSenden();
+  if (erg === 'ok') stZeige('\u26a0\ufe0f St\u00f6rung in die St\u00f6rungsliste eingetragen (Datum, Mitarbeiter, Kunde, T\u00e4tigkeit, vor Ort). Uhrzeit dort bei Bedarf nachtragen.', true);
+  else if (erg === 'doppelt') stZeige('\u26a0\ufe0f Diese St\u00f6rung steht schon in der St\u00f6rungsliste.', true);
+  else stZeige('\u26a0\ufe0f St\u00f6rung vorgemerkt. Sie wird in die St\u00f6rungsliste \u00fcbertragen, sobald Internet da ist oder die St\u00f6rungs-App ge\u00f6ffnet wird.');
+}
+window.addEventListener('online', function() { stEingangSenden(); });
+setTimeout(function() { stEingangSenden(); }, 3000);
 
 // ── SPEICHERN / LADEN ──
 var STORAGE_KEY = 'ek_regieberichte';
