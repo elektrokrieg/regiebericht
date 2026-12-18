@@ -457,8 +457,16 @@ body.locked .berichtsart-opt input, body.locked .nicht-vor-ort-box input, body.l
 
 <script>
 // ── VERSION ──
-var APP_VERSION = '3.7.0';
+var APP_VERSION = '3.7.1';
 var CHANGELOG = [
+  {
+    version: '3.7.1',
+    date: '18.12.2026',
+    notes: [
+      'Stoerungsliste: meldende Person wird aus dem Ansprechpartner des Kunden uebernommen',
+      'Stoerungsliste: Material aus dem Regiebericht wird als Ersatzteile eingetragen'
+    ]
+  },
   {
     version: '3.7.0',
     date: '18.12.2026',
@@ -1814,22 +1822,29 @@ function stKundeText(k) { return [k.objekt, k.zusatz].filter(Boolean).join(' ') 
 function stEintrag() {
   var d = collectFormData();
   if (!d.baStorung || !/^\d{4}-\d\d-\d\d$/.test(d.datum) || !d.objektSearch.trim()) return null;
-  var kunde = d.objektSearch.trim(), kundeId = '';
+  var kunde = d.objektSearch.trim(), kundeId = '', person = '';
   var kunden = stLs('stoer_kunden_v1', null) || stLs('wart_kunden_v1', []);
   if (Array.isArray(kunden)) {
     var na = stNorm(d.adresse), nn = stNorm(kunde), no = stNorm(d.ort);
     var t = kunden.filter(function(k) { return na && stNorm(k.strasse) === na && stNorm(k.plz) === stNorm(d.plz); });
     if (t.length !== 1) t = (t.length ? t : kunden).filter(function(k) { var b = stNorm([k.objekt, k.zusatz].filter(Boolean).join(' ')); return (b === nn || stNorm(stKundeText(k)) === nn || stNorm(k.objekt + ' ' + k.ort) === nn) && (!no || stNorm(k.ort) === no || stNorm(k.adrOrt) === no); });
-    if (t.length === 1) { kunde = stKundeText(t[0]); kundeId = t[0].id || ''; }
+    if (t.length === 1) {
+      kunde = stKundeText(t[0]); kundeId = t[0].id || '';
+      // erster Ansprechpartner mit Namen aus den Stammdaten der Wartungsapp
+      var kon = (t[0].kontakte || []).filter(function(c) { return c && String(c.name || '').trim(); });
+      person = kon.length ? String(kon[0].name).trim() : String(t[0].ansprechpartner || '').trim();
+    }
     else if (no && nn.indexOf(no) < 0) kunde += ', ' + d.ort.trim();
   }
   var mit = [];
   d.mitarbeiter.forEach(function(m) { var x = stName(m.name); if (x && mit.indexOf(x) < 0) mit.push(x); });
   var text = d.taetigkeiten.map(function(x) { return x.trim(); }).filter(Boolean).join('\n') || 'Stoerung laut Regiebericht';
+  var ersatz = d.material.filter(function(m) { return String(m.bezeichnung || '').trim(); })
+    .map(function(m) { return (String(m.anzahl || '').trim() ? String(m.anzahl).trim() + 'x ' : '') + String(m.bezeichnung).trim(); }).join(', ');
   var jetzt = new Date().toISOString();
   return {id: 'rb' + stHash(d.datum + '|' + stNorm(kunde) + '|' + text), datum: d.datum, zeit: '', mitarbeiter: mit, kunde: kunde, kundeId: kundeId,
-    person: '', beschreibung: text, telefonisch: false, vorOrt: true, betriebsbuch: false, folgetermin: false,
-    bDatum: d.datum, bZeit: '', bemerkung: '', ersatzteile: '', quelle: 'regiebericht', erstellt: jetzt, geaendert: jetzt};
+    person: person, beschreibung: text, telefonisch: false, vorOrt: true, betriebsbuch: false, folgetermin: false,
+    bDatum: d.datum, bZeit: '', bemerkung: '', ersatzteile: ersatz, quelle: 'regiebericht', erstellt: jetzt, geaendert: jetzt};
 }
 function stDoppelt(liste, e) {
   return liste.some(function(x) { return !x.geloescht && (x.id === e.id || (x.datum === e.datum && (e.kundeId && x.kundeId ? x.kundeId === e.kundeId : stNorm(x.kunde) === stNorm(e.kunde)))); });
@@ -1866,13 +1881,27 @@ async function stEingangSenden() { // vorgemerkte Eintraege uebertragen; gibt da
   }
   return erg;
 }
+async function stKundenLaden() {
+  if (stLs('stoer_kunden_v1', null) || (stLs('wart_kunden_v1', []) || []).length) return;
+  var c = stLs('stoer_gh_config_v1', null) || stLs('wart_gh_config_v1', null);
+  if (!c || !c.token || !c.owner || !c.repo) return;
+  try {
+    var r = await fetch('https://api.github.com/repos/' + c.owner + '/' + c.repo + '/contents/wartung/stammdaten.json?ref=' + encodeURIComponent(c.branch || 'main') + '&t=' + Date.now(),
+      {headers: {'Authorization': 'Bearer ' + c.token, 'X-GitHub-Api-Version': '2022-11-28', 'Accept': 'application/vnd.github+json'}, cache: 'no-store'});
+    if (!r.ok) return;
+    var k = JSON.parse(stText((await r.json()).content));
+    if (Array.isArray(k) && k.length) localStorage.setItem('stoer_kunden_v1', JSON.stringify(k));
+  } catch (err) { console.warn(err); }
+}
 async function stoerungAutomatisch() {
+  if (!document.getElementById('baStorung').checked) return;
+  await stKundenLaden();
   var e = stEintrag(); if (!e) return;
   var ein = stLs(STOER_EINGANG, {}); ein[e.id] = e;
   try { localStorage.setItem(STOER_EINGANG, JSON.stringify(ein)); } catch (err) {}
   stZeige('\u26a0\ufe0f St\u00f6rung wird in die St\u00f6rungsliste eingetragen \u2026');
   var erg = await stEingangSenden();
-  if (erg === 'ok') stZeige('\u26a0\ufe0f St\u00f6rung in die St\u00f6rungsliste eingetragen (Datum, Mitarbeiter, Kunde, T\u00e4tigkeit, vor Ort). Uhrzeit dort bei Bedarf nachtragen.', true);
+  if (erg === 'ok') stZeige('\u26a0\ufe0f St\u00f6rung in die St\u00f6rungsliste eingetragen (Datum, Mitarbeiter, Kunde, Ansprechpartner, T\u00e4tigkeit, Material, vor Ort). Uhrzeit dort bei Bedarf nachtragen.', true);
   else if (erg === 'doppelt') stZeige('\u26a0\ufe0f Diese St\u00f6rung steht schon in der St\u00f6rungsliste.', true);
   else stZeige('\u26a0\ufe0f St\u00f6rung vorgemerkt. Sie wird in die St\u00f6rungsliste \u00fcbertragen, sobald Internet da ist oder die St\u00f6rungs-App ge\u00f6ffnet wird.');
 }
